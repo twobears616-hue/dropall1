@@ -1,0 +1,116 @@
+name: Build DropAll
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+      - name: Write mod files
+        run: |
+          mkdir -p src/main/java/dropall src/main/resources
+
+          cat > settings.gradle << 'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'dropall'
+          EOF
+
+          cat > build.gradle << 'EOF'
+          plugins {
+              id 'net.fabricmc.fabric-loom-remap' version '1.17-SNAPSHOT'
+          }
+          version = '1.0.0'
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.21.11'
+              mappings loom.officialMojangMappings()
+              modImplementation 'net.fabricmc:fabric-loader:0.19.3'
+              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.141.3+1.21.11'
+          }
+          tasks.withType(JavaCompile).configureEach {
+              options.release = 21
+          }
+          EOF
+
+          cat > src/main/resources/fabric.mod.json << 'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "dropall",
+            "version": "1.0.0",
+            "name": "Drop All",
+            "environment": "client",
+            "entrypoints": { "client": ["dropall.DropAll"] },
+            "depends": {
+              "fabricloader": ">=0.18.0",
+              "minecraft": "1.21.11",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat > src/main/java/dropall/DropAll.java << 'EOF'
+          package dropall;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+          import net.fabricmc.fabric.api.client.screen.v1.Screens;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+          import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.inventory.AbstractContainerMenu;
+          import net.minecraft.world.inventory.ClickType;
+
+          public class DropAll implements ClientModInitializer {
+              @Override
+              public void onInitializeClient() {
+                  ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+                      if (screen instanceof InventoryScreen inv) {
+                          // slots 5-45: armor, inventory, hotbar, offhand
+                          int y = height / 2 - 83 - 22;
+                          add(client, screen, "Drop All", width / 2 - 40, y, inv.getMenu(), 5, 46);
+                      } else if (screen instanceof ContainerScreen chest) {
+                          // chest, double chest, ender chest, barrel
+                          int size = chest.getMenu().getRowCount() * 9;
+                          int imageHeight = 114 + chest.getMenu().getRowCount() * 18;
+                          int y = Math.max(2, height / 2 - imageHeight / 2 - 22);
+                          add(client, screen, "Drop Chest", width / 2 - 84, y, chest.getMenu(), 0, size);
+                          add(client, screen, "Drop Inv", width / 2 + 4, y, chest.getMenu(), size, size + 36);
+                      }
+                  });
+              }
+
+              private static void add(Minecraft client, Screen screen, String label, int x, int y,
+                                      AbstractContainerMenu menu, int from, int to) {
+                  Screens.getButtons(screen).add(Button.builder(Component.literal(label), button -> {
+                      if (client.player == null || client.gameMode == null) return;
+                      for (int i = from; i < to; i++) {
+                          if (menu.getSlot(i).hasItem()) {
+                              // button 1 + THROW = drop the whole stack
+                              client.gameMode.handleInventoryMouseClick(
+                                      menu.containerId, i, 1, ClickType.THROW, client.player);
+                          }
+                      }
+                  }).bounds(x, y, 80, 20).build());
+              }
+          }
+          EOF
+      - run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dropall-mod
+          path: build/libs/*.jar
